@@ -75,6 +75,8 @@ class CheckPending
     {
         $order = $this->orderRepo->get($order->getId());
 
+        $state = $order->getState();
+
         // Allow cancel of order
         $order->setState(Order::STATE_PAYMENT_REVIEW);
 
@@ -129,7 +131,19 @@ class CheckPending
             return;
         }
 
-        $payment = $paidPayments[0];
+        $ownPayments = array_values(array_filter($paidPayments, function ($p) use ($order) {
+            return count($this->moyasarHelper->checkPaymentOwnership($order, $p)) == 0;
+        }));
+
+        if (count($ownPayments) == 0) {
+            $this->logger->warning("[CronJob] Paid payment does not match order " . $order->getIncrementId() . ', order needs manual review.');
+            $order->setState($state)->hold();
+            $order->addCommentToStatusHistory('[CronJob] A paid payment was found but it is not the one initiated for this order, please review it manually.');
+            $this->orderRepo->save($order);
+            return;
+        }
+
+        $payment = $ownPayments[0];
 
         $this->moyasarCoupon->tryApplyCouponToOrder($order, $payment);
         $errors = $this->moyasarHelper->checkPaymentForErrors($order, $payment);

@@ -21,7 +21,7 @@ use Psr\Log\LoggerInterface;
 
 class MoyasarHelper extends AbstractHelper
 {
-    const VERSION = '5.3.0';
+    const VERSION = '5.3.1';
 
     const XML_PATH_CREDIT_CARD_IS_ACTIVE = 'payment/moyasar_payments/active';
     const XML_PATH_APPLE_PAY_IS_ACTIVE = 'payment/moyasar_payments_apple_pay/active';
@@ -108,6 +108,62 @@ class MoyasarHelper extends AbstractHelper
     public function webhookSharedSecret()
     {
         return $this->scopeConfig->getValue('payment/moyasar_payments/webhook_secret');
+    }
+
+    /**
+     * Constant-time check of a webhook secret token against the configured secret.
+     * Rejects non-string tokens (e.g. JSON true) and an empty configured secret.
+     *
+     * @param mixed $token
+     * @return bool
+     */
+    public function isValidWebhookSecret($token): bool
+    {
+        $sharedSecret = $this->webhookSharedSecret();
+
+        if (!is_string($sharedSecret) || $sharedSecret === '') {
+            return false;
+        }
+
+        if (!is_string($token) || $token === '') {
+            return false;
+        }
+
+        return hash_equals($sharedSecret, $token);
+    }
+
+    /**
+     * Verify that a payment fetched from the Moyasar API belongs to the given order.
+     *
+     * @param Order $order
+     * @param array $payment Payment as returned by the Moyasar API (never client input)
+     * @return array Errors; empty when the payment belongs to the order
+     */
+    public function checkPaymentOwnership($order, $payment): array
+    {
+        $errors = [];
+
+        $paymentOrderId = $payment['metadata']['order_id'] ?? null;
+        if ($paymentOrderId === null || (string) $paymentOrderId !== (string) $order->getId()) {
+            $errors[] = __('Payment does not belong to this order.');
+        }
+
+        $expectedPaymentId = $order->getPayment()->getAdditionalInformation('moyasar_payment_id');
+        if (!$expectedPaymentId || ($payment['id'] ?? null) !== $expectedPaymentId) {
+            $errors[] = __('Payment ID does not match the payment initiated for this order.');
+        }
+
+        return $errors;
+    }
+
+    /**
+     * @param array $payment
+     * @param array $successStatuses
+     * @return bool
+     */
+    public function isPaymentSuccessful($payment, array $successStatuses = ['paid']): bool
+    {
+        return isset($payment['status']) && in_array($payment['status'], $successStatuses, true);
     }
 
     /**
