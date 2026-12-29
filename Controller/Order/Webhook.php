@@ -59,14 +59,16 @@ class Webhook implements HttpPostActionInterface, CsrfAwareActionInterface
     public function execute()
     {
         $payload = $this->payload();
-        $this->basicResponse('Invalid shared token.', 401);
 
-        $sharedSecret = $this->moyasarHelper->webhookSharedSecret();
-        if ( !isset($payload['secret_token']) || $payload['secret_token'] != $sharedSecret) {
+        if (!is_array($payload) || !$this->moyasarHelper->isValidWebhookSecret($payload['secret_token'] ?? null)) {
             return $this->basicResponse('Invalid shared token.', 401);
         }
 
-        $payment = $payload['data'];
+        $payment = $payload['data'] ?? null;
+        if (!is_array($payment) || !isset($payment['id'], $payment['metadata']['order_id']) || !is_string($payment['id'])) {
+            return $this->basicResponse('Invalid payload.', 400);
+        }
+
         $paymentId = $payment['id'];
         sleep(5); // wait for the platform update the payment status to avoid duplicate processing
         $order = $this->orderRepo->get($payment['metadata']['order_id']);
@@ -75,20 +77,33 @@ class Webhook implements HttpPostActionInterface, CsrfAwareActionInterface
             $this->logger->info('[Moyasar] [Webhook] Order is not pending for payment, skipping.');
             return $this->basicResponse('Order is not pending for payment, skipping.');
         }
-        // Print
-        if (! in_array($payment['status'], ['paid', 'authorized', 'captured'])) {
-            $this->processUnMatchingInfoFail($payment, $order, []);
-            $this->logger->info('[Moyasar] [Webhook] ' .  $payment['metadata']['order_id'] .' Payment is not a success.');
-            $order->addCommentToStatusHistory('[Webhook] Payment is not a success: ' . $paymentId, Order::STATE_CANCELED);
-            $order->save();
-            return $this->basicResponse('Payment is not a success.');
-        }
 
         try {
             $payment = $this->http()
                 ->basic_auth($this->moyasarHelper->secretApiKey())
-                ->get($this->moyasarHelper->apiBaseUrl("/v1/payments/$paymentId"))
+                ->get($this->moyasarHelper->apiBaseUrl("/v1/payments/" . rawurlencode($paymentId)))
                 ->json();
+
+            // Everything below must rely only on the payment fetched from the API, not the webhook payload.
+            $ownershipErrors = $this->moyasarHelper->checkPaymentOwnership($order, $payment);
+            if (count($ownershipErrors) > 0) {
+                // Do not cancel the order or void the payment: the request does not prove anything about this order.
+                $this->logger->warning("[Moyasar] [Webhook] Payment $paymentId rejected for order {$order->getId()}: " . implode(' ', array_map('strval', $ownershipErrors)));
+                return $this->basicResponse('Payment does not match order.', 400);
+            }
+
+            if ($payment['status'] === 'initiated') {
+                $this->logger->warning("[Moyasar] [Webhook] Payment $paymentId is still initiated, skipping.");
+                return $this->basicResponse('Payment is not completed.', 400);
+            }
+
+            if (!$this->moyasarHelper->isPaymentSuccessful($payment, ['paid', 'authorized', 'captured'])) {
+                $this->processUnMatchingInfoFail($payment, $order, []);
+                $this->logger->info("[Moyasar] [Webhook] {$order->getId()} Payment is not a success.");
+                $order->addCommentToStatusHistory('[Webhook] Payment is not a success: ' . $paymentId, Order::STATE_CANCELED);
+                $order->save();
+                return $this->basicResponse('Payment is not a success.');
+            }
 
             $this->moyasarCoupon->tryApplyCouponToOrder($order, $payment);
             $errors = $this->moyasarHelper->checkPaymentForErrors($order, $payment);

@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 5.3.1 - 2026-12-29
+
+### Fixed
+
+- Improved payment verification before updating orders. We recommend that all merchants upgrade.
+- The webhook secret can no longer be empty.
+- Orders with a paid payment that can't be matched are now put on hold for manual review.
+
 ## 5.3.0 - 2026-09-01
 
 ### Added

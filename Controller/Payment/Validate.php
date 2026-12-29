@@ -75,7 +75,15 @@ class Validate implements ActionInterface
             $payment = $this->fetchPayment($order);
             $this->logger->info("Payment ID: [{$this->paymentId}], Status:  [{$payment['source']['message']}]", $payment);
 
-            if ($payment['status'] != 'paid') {
+            $ownershipErrors = $this->moyasarHelper->checkPaymentOwnership($order, $payment);
+            if (count($ownershipErrors) > 0) {
+                // Reject without cancelling the order or voiding the (foreign) payment.
+                $this->logger->warning("Payment [{$this->paymentId}] rejected for order {$order->getId()}: " . implode(' ', array_map('strval', $ownershipErrors)));
+                $this->messageManager->addErrorMessage(__('Could not verify your payment.'));
+                return $this->redirectToCart();
+            }
+
+            if (!$this->moyasarHelper->isPaymentSuccessful($payment)) {
                 $this->processPaymentFail($payment, $order);
                 return $this->redirectToCart();
             }
